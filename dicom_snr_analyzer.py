@@ -2,6 +2,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk, simpledialog
 import pydicom
 import numpy as np
+import scipy.io as sio
 from PIL import Image, ImageTk, ImageDraw, ImageFont
 import sys
 import os
@@ -40,7 +41,6 @@ def setup_logging():
         log_file.write(f"--- GetSNR Log Session Started: {timestamp} ---\n\n")
         log_file.flush()
         
-        # AutoFlush wrapper ensures crash traces are written immediately before app dies
         class AutoFlush:
             def __init__(self, file):
                 self.file = file
@@ -53,14 +53,12 @@ def setup_logging():
         sys.stdout = AutoFlush(log_file)
         sys.stderr = AutoFlush(log_file)
     except Exception as e:
-        # Fallback if logging fails for permissions reasons
         print(f"Warning: Could not initialize macOS logging pipeline: {e}")
-
 
 class DicomApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("GetSNR")
+        self.root.title("GetSNR 1.8")
         
         screen_height = self.root.winfo_screenheight()
         screen_width = self.root.winfo_screenwidth()
@@ -89,6 +87,12 @@ class DicomApp:
         
         self.nifti_mode2 = False
         self.nifti_volume2 = None
+        
+        # MAT File Flags (Experimental)
+        self.mat_mode = False
+        self.mat_volume = None
+        self.mat_te = None
+        self.mat_tscale = None
         
         # Core Image 1 Data
         self.current_file_path = None
@@ -233,7 +237,7 @@ class DicomApp:
         self.footer_frame.pack(side=tk.BOTTOM, fill=tk.X)
         self.footer_separator = tk.Frame(self.footer_frame, bg="#D3D3D3", height=1)
         self.footer_separator.pack(side=tk.TOP, fill=tk.X)
-        self.copyright_label = tk.Label(self.footer_frame, text="© 2026 Nils Weimar & Simon Rieger. Released under the MIT License.", font=("Arial", 11), bg="#F5F5F5", fg="#666666")
+        self.copyright_label = tk.Label(self.footer_frame, text="© 2026 Nils Weimar & Simon Rieger. All rights reserved.", font=("Arial", 11), bg="#F5F5F5", fg="#666666")
         self.copyright_label.pack(pady=10)
 
         self.scroll_container = tk.Frame(self.right_frame, bg="white")
@@ -414,6 +418,7 @@ class DicomApp:
         self.file_menu = tk.Menu(self.menubar, tearoff=0)
         self.file_menu.add_command(label="Open Data", accelerator="Cmd+O", command=self.load_dicom_dialog)
         self.file_menu.add_command(label="Open New Data (Hard Reset)", accelerator="Cmd+Shift+O", command=self.load_new_data_dialog)
+        self.file_menu.add_command(label="Load MAT File (Experimental)", command=self.load_matfile_dialog)
         self.file_menu.add_separator()
         self.file_menu.add_command(label="Load Split-Screen Data", accelerator="Cmd+2", command=self.load_split_screen_dialog, state=tk.DISABLED)
         self.file_menu.add_command(label="Close Split-Screen", command=self.close_split_screen, state=tk.DISABLED)
@@ -680,21 +685,18 @@ class DicomApp:
         tk.Button(btn_f, text="Apply", command=apply_settings).pack(side=tk.RIGHT, padx=5)
         tk.Button(btn_f, text="Cancel", command=win.destroy).pack(side=tk.RIGHT, padx=5)
 
-        # MouseWheel binding specifically for the preferences window
         def _on_prefs_scroll(event):
             scroll_amt = -1 if event.delta > 0 else 1
             canvas.yview_scroll(scroll_amt, "units")
 
         def _bind_mousewheel(w):
-            # Skip Entry and Combobox as they might need their own focus handling
             if not isinstance(w, (tk.Entry, ttk.Combobox, ttk.Scrollbar)):
                 w.bind("<MouseWheel>", _on_prefs_scroll)
-                w.bind("<Button-4>", lambda e: canvas.yview_scroll(-1, "units")) # Linux scroll up
-                w.bind("<Button-5>", lambda e: canvas.yview_scroll(1, "units"))  # Linux scroll down
+                w.bind("<Button-4>", lambda e: canvas.yview_scroll(-1, "units")) 
+                w.bind("<Button-5>", lambda e: canvas.yview_scroll(1, "units"))  
             for child in w.winfo_children():
                 _bind_mousewheel(child)
                 
-        # Attach the recursively generated events
         _bind_mousewheel(win)
 
     def _get_target_dir(self, pref_type="screenshot"):
@@ -815,7 +817,7 @@ class DicomApp:
         self._build_text_output()
 
     def show_about(self):
-        messagebox.showinfo("About GetSNR", "GetSNR\nVersion 1.7.6.7\n\nAuthors: Nils Weimar & Simon Rieger\nContains AI generated code\n\n© 2026 Nils Weimar & Simon Rieger\nReleased under the MIT License")
+        messagebox.showinfo("About GetSNR", "GetSNR\nVersion 1.8.0.0\n\nAuthors: Nils Weimar & Simon Rieger\nContains AI generated code\n\n© 2026 Nils Weimar & Simon Rieger")
 
     def export_help_pdf(self):
         target_path = filedialog.asksaveasfilename(
@@ -834,19 +836,19 @@ class DicomApp:
             def draw_footer(draw_obj, page_num, total_pages):
                 draw_obj.line([100, 1450, 1100, 1450], fill="lightgray", width=2)
                 draw_obj.text((100, 1480), f"Page {page_num} of {total_pages}", fill="gray", font=font_body)
-                bbox = draw_obj.textbbox((0, 0), "© 2026 Nils Weimar & Simon Rieger. Released under the MIT License.", font=font_body)
+                bbox = draw_obj.textbbox((0, 0), "© 2026 Nils Weimar & Simon Rieger. All rights reserved.", font=font_body)
                 tw = bbox[2] - bbox[0]
-                draw_obj.text((1100 - tw, 1480), "© 2026 Nils Weimar & Simon Rieger. Released under the MIT License.", fill="gray", font=font_body)
+                draw_obj.text((1100 - tw, 1480), "© 2026 Nils Weimar & Simon Rieger. All rights reserved.", fill="gray", font=font_body)
 
             # --- Page 1 Rendering ---
             page1 = Image.new("RGB", (1200, 1600), "white")
             draw1 = ImageDraw.Draw(page1)
-            draw1.text((100, 100), "GetSNR 1.7.6.7 - Universal Quick Start", fill="black", font=font_title)
+            draw1.text((100, 100), "GetSNR 1.8.0 - Universal Quick Start", fill="black", font=font_title)
             draw1.line([100, 150, 1100, 150], fill="gray", width=2)
             
             p1_text = (
                 "GetSNR is designed for maximum speed in analyzing Signal-to-Noise Ratio (SNR)\n"
-                "and Contrast-to-Noise Ratio (CNR) in DICOM & NIfTI imagery.\n\n"
+                "and Contrast-to-Noise Ratio (CNR) in DICOM, NIfTI, and MAT imagery.\n\n"
                 "1. LOADING DATA:\n"
                 "   • Cmd + O : Open Data (Loads a primary DICOM or NIfTI file).\n"
                 "   • Cmd + 2 : Load Split-Screen Data. Loads a secondary image side-by-side.\n"
@@ -880,7 +882,7 @@ class DicomApp:
             # --- Page 2 Rendering ---
             page2 = Image.new("RGB", (1200, 1600), "white")
             draw2 = ImageDraw.Draw(page2)
-            draw2.text((100, 100), "GetSNR 1.7.6.7 - Advanced Measurement Tools", fill="black", font=font_title)
+            draw2.text((100, 100), "GetSNR 1.8.0 - Advanced Measurement Tools", fill="black", font=font_title)
             draw2.line([100, 150, 1100, 150], fill="gray", width=2)
             
             p2_text = (
@@ -910,7 +912,7 @@ class DicomApp:
             # --- Page 3 Rendering ---
             page3 = Image.new("RGB", (1200, 1600), "white")
             draw3 = ImageDraw.Draw(page3)
-            draw3.text((100, 100), "GetSNR 1.7.6.7 - 3D Volume Tracking & Export", fill="black", font=font_title)
+            draw3.text((100, 100), "GetSNR 1.8.0 - 3D Volume Tracking & Export", fill="black", font=font_title)
             draw3.line([100, 150, 1100, 150], fill="gray", width=2)
             
             p3_text = (
@@ -966,15 +968,33 @@ class DicomApp:
             draw.line([100, 150, 1100, 150], fill="gray", width=2)
             
             p_text = (
-                "Version 1.7.6.7 - first release edition"
+                "From a Script to a Standard.\n\n"
+                "GetSNR originally began its life as an incredibly humble, single-file Python script created\n"
+                "solely to compute basic arithmetic: dividing the mean pixel value of one small drawn rectangle\n"
+                "by another. It was a console-based utility with barebones capabilities, purely built out of a\n"
+                "frustration with existing clunky institutional software.\n\n"
+                "As its use expanded, so did its ambitions. It quickly migrated into a Tkinter GUI to allow for\n"
+                "cleaner visual bounding boxes. Then, recognizing the need for advanced medical-grade flexibility,\n"
+                "the architecture was rewritten to support simultaneous Split-Screen comparison arrays, syncing\n"
+                "camera engines, and complex arbitrary polygonal shapes.\n\n"
+                "Features cascaded organically. 'Magic Wand' auto-thresholding bridged the gap between manual\n"
+                "drawing and automation. Live profiling pipelines, interactive calipers, and multi-layered PDF\n"
+                "reporting converted GetSNR from a mere calculator into an analysis suite.\n\n"
+                "The most dramatic evolution, however, was the introduction of 3D Z-Axis Keyframe Interpolation.\n"
+                "By allowing users to set 'Start' and 'End' slices and having the engine dynamically calculate the\n"
+                "spatial shifting and scaling of ROIs between them, GetSNR transformed from a static, 2D slice\n"
+                "viewer into a true volumetric analyzer.\n\n"
+                "Wrapped entirely in an AI-assisted, highly polished 'Reading Room' dark-mode interface,\n"
+                "GetSNR stands as a brilliant triumph of iterative design, specialized focus, and\n"
+                "collaborative programming!"
             )
             draw.text((100, 200), "THE EVOLUTION OF AN APP:", fill="#00008B", font=font_head)
             draw.text((120, 250), p_text, fill="black", font=font_body, spacing=10)
             
             draw.line([100, 1450, 1100, 1450], fill="lightgray", width=2)
-            bbox = draw.textbbox((0, 0), "© 2026 Nils Weimar & Simon Rieger. Released under the MIT License.", font=font_body)
+            bbox = draw.textbbox((0, 0), "© 2026 Nils Weimar & Simon Rieger. All rights reserved.", font=font_body)
             tw = bbox[2] - bbox[0]
-            draw.text((1100 - tw, 1480), "© 2026 Nils Weimar & Simon Rieger. Released under the MIT License.", fill="gray", font=font_body)
+            draw.text((1100 - tw, 1480), "© 2026 Nils Weimar & Simon Rieger. All rights reserved.", fill="gray", font=font_body)
 
             page.save(target_path, "PDF", resolution=150.0)
             messagebox.showinfo("Success", f"Project History PDF safely exported to:\n{target_path}")
@@ -993,7 +1013,7 @@ class DicomApp:
         top_bar = tk.Frame(help_win, bg=bg_color)
         top_bar.pack(fill=tk.X, padx=20, pady=(20, 10))
         
-        title_lbl = tk.Label(top_bar, text="GetSNR Version 1.7.6.7 - Advanced Medical Imaging Utility", font=("Arial", 16, "bold"), bg=bg_color, fg=fg_color)
+        title_lbl = tk.Label(top_bar, text="GetSNR Version 1.8.0.0 - Advanced Medical Imaging Utility", font=("Arial", 16, "bold"), bg=bg_color, fg=fg_color)
         title_lbl.pack(side=tk.LEFT)
         
         pdf_btn = tk.Button(top_bar, text="Save as PDF Cheat Sheet", command=self.export_help_pdf)
@@ -1106,6 +1126,11 @@ class DicomApp:
         filetypes = [("All Supported Files", "*.*"), ("DICOM files", "*.dcm"), ("NIfTI files", "*.nii"), ("Compressed files", "*.gz")]
         file_path = filedialog.askopenfilename(title="Select primary image", filetypes=filetypes)
         if file_path: self.load_dicom_file(file_path)
+
+    def load_matfile_dialog(self):
+        filetypes = [("MATLAB files", "*.mat"), ("All files", "*.*")]
+        file_path = filedialog.askopenfilename(title="Select MAT file", filetypes=filetypes)
+        if file_path: self.load_mat_file(file_path)
         
     def load_split_screen_dialog(self):
         if self.image_data is None:
@@ -1185,6 +1210,8 @@ class DicomApp:
         self.auto_features_triggered = False
         self.loupe_zoom_var.set(3.0)
         
+        self.mat_mode = False
+        
         self.mask_overlay = Image.new("RGBA", (self.orig_w, self.orig_h), (0,0,0,0))
         if self.split_mode: self.mask_overlay2 = Image.new("RGBA", (self.orig_w, self.orig_h), (0,0,0,0))
         for widget in self.results_inner_frame.winfo_children(): widget.destroy()
@@ -1210,6 +1237,15 @@ class DicomApp:
     def navigate_file(self, direction):
         if not self.current_file_path: return
         self._save_current_rois_to_volume()
+        
+        if self.mat_mode:
+            new_idx = (self.current_slice_idx + direction) % self.mat_volume.shape[2]
+            self.current_slice_idx = new_idx
+            self.image_data = self.mat_volume[:, :, new_idx]
+            self.top_label.config(text=f"Image 1: {os.path.basename(self.current_file_path)} (Slice {new_idx+1}/{self.mat_volume.shape[2]})")
+            self._load_current_rois_from_volume()
+            self.apply_windowing()
+            return
 
         if self.nifti_mode:
             new_idx = (self.current_slice_idx + direction) % self.nifti_volume.shape[2]
@@ -1261,8 +1297,69 @@ class DicomApp:
         direction = 1 if event.delta < 0 else -1 
         self.navigate_file(direction)
 
+    def load_mat_file(self, file_path):
+        try:
+            mat_data = sio.loadmat(file_path)
+            t2_map = mat_data.get('T2_map')
+            
+            if t2_map is None:
+                messagebox.showerror("Error", "The loaded .mat file does not contain a 'T2_map' variable.")
+                return
+
+            self.mat_mode = True
+            self.mat_volume = t2_map
+            self.mat_te = mat_data.get('TE')
+            self.mat_tscale = mat_data.get('t_scale')
+
+            self.nifti_mode = False
+            self.dicom_dataset = None
+            self.current_file_path = file_path
+
+            num_slices = self.mat_volume.shape[2] if self.mat_volume.ndim == 3 else 1
+            if self.mat_volume.ndim == 2:
+                self.mat_volume = np.expand_dims(self.mat_volume, axis=2)
+                num_slices = 1
+
+            self.current_slice_idx = num_slices // 2
+            self.image_data = self.mat_volume[:, :, self.current_slice_idx]
+
+            self.top_label.config(text=f"Image 1: {os.path.basename(file_path)} (Slice {self.current_slice_idx+1}/{num_slices})")
+
+            # Soft Reset Overlays for new map
+            self.signal_rois = []
+            self.noise_roi = None
+            self.calipers = []
+            self.profiles = []
+            self.history_stack = []
+            self.redo_stack = []
+            self.current_results = None
+            self.volume_rois = {}
+
+            self.default_window_center = (np.max(self.image_data) + np.min(self.image_data)) / 2
+            self.default_window_width = max(1, np.max(self.image_data) - np.min(self.image_data))
+            self.window_center = self.default_window_center
+            self.window_width = self.default_window_width
+
+            self.orig_h, self.orig_w = self.image_data.shape
+            
+            cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
+            if cw >= 10 and ch >= 10:
+                self.actual_scale = min(cw / self.orig_w, ch / self.orig_h)
+                self.off_x = (cw - self.orig_w * self.actual_scale) / 2
+                self.off_y = (ch - self.orig_h * self.actual_scale) / 2
+                self.last_cw = cw
+                self.last_ch = ch
+
+            self.apply_windowing()
+            self.calculate_and_show_results()
+            self.redraw(self.canvas.winfo_width(), self.canvas.winfo_height())
+
+        except Exception as e:
+            messagebox.showerror("Error", f"Could not load .mat file:\n{e}")
+
     def load_dicom_file(self, file_path, force_reset=False):
         is_nifti = file_path.lower().endswith('.nii') or file_path.lower().endswith('.nii.gz')
+        self.mat_mode = False
         
         if is_nifti:
             try:
@@ -2828,6 +2925,17 @@ class DicomApp:
         except: return pixel_count, None
 
     def calculate_and_show_results(self):
+        for widget in self.results_inner_frame.winfo_children(): widget.destroy()
+        bg_col = "#1E1E1E" if self.dark_mode_var.get() else "white"
+        fg_col = "white" if self.dark_mode_var.get() else "black"
+        
+        # Override behavior for MAT Mode
+        if getattr(self, 'mat_mode', False):
+            msg = "▶ MAT File Loaded (T2 Map).\n\nSNR Analysis is temporarily disabled\nfor this experimental feature.\n\nYou can scroll through the volume slices\nusing Cmd + Scroll Wheel."
+            lbl = tk.Label(self.results_inner_frame, text=msg, font=("Arial", 14, "bold"), bg=bg_col, fg="cyan", justify="left")
+            lbl.pack(anchor="nw", pady=10)
+            return
+
         res = []
         n_mean1, n_std1, n_mean2, n_std2 = None, None, None, None
         
@@ -2846,16 +2954,13 @@ class DicomApp:
             px, mm2 = self.get_physical_area_from_mask(s['mask'])
             pixels1 = self.image_data[s['mask']]
             m1, s1 = (np.mean(pixels1), np.std(pixels1)) if len(pixels1) > 0 else (None, None)
+            snr1 = (m1 / n_mean1) if m1 and n_mean1 and n_mean1 != 0 else None
             
-	    # Rayleigh-corrected SNR calculation using noise standard deviation
-            snr1 = (m1 * 0.655 / n_std1) if (m1 is not None and n_std1 and n_std1 != 0) else None            
-
-
             m2, s2, snr2 = None, None, None
             if self.split_mode and self.image_data2 is not None:
                 pixels2 = self.image_data2[s['mask']]
                 m2, s2 = (np.mean(pixels2), np.std(pixels2)) if len(pixels2) > 0 else (None, None)
-                snr2 = (m2 * 0.655 / n_std2) if (m2 is not None and n_std2 and n_std2 != 0) else None
+                snr2 = (m2 / n_mean2) if m2 and n_mean2 and n_mean2 != 0 else None
                 
             res.append({'type': f'Signal {i+1}', 'px': px, 'mm2': mm2, 'm1': m1, 's1': s1, 'snr1': snr1, 'm2': m2, 's2': s2, 'snr2': snr2})
 
@@ -2881,9 +2986,7 @@ class DicomApp:
         self._build_text_output()
 
     def _build_text_output(self):
-        for widget in self.results_inner_frame.winfo_children(): widget.destroy()
         if not self.current_results: return
-
         bg_col = "#1E1E1E" if self.dark_mode_var.get() else "white"
         active_hex_colors = self.ext_hex_colors if self.extended_colors_var.get() else self.hex_colors
 
@@ -3193,4 +3296,5 @@ def main():
     root.deiconify() 
     root.mainloop()
 
-if __name__ == "__main__": main()
+if __name__ == "__main__": 
+    main()
